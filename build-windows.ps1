@@ -1,13 +1,22 @@
 param(
     [Parameter(Mandatory = $true)]
-    [uri]$ApiUrl
+    [uri]$ApiUrl,
+
+    [string]$IconPath = "frontend\src\assets\icon.ico",
+
+    [ValidatePattern("^[A-Za-z0-9][A-Za-z0-9_-]*$")]
+    [string]$OutputName = "Ambar"
 )
 
 $ErrorActionPreference = "Stop"
 $root = $PSScriptRoot
 $sourceDir = Join-Path $root "frontend\src"
 $generatedConfig = Join-Path $sourceDir "api_config.py"
-$icon = Join-Path $sourceDir "assets\icon.ico"
+$icon = if ([System.IO.Path]::IsPathRooted($IconPath)) {
+    $IconPath
+} else {
+    Join-Path $root $IconPath
+}
 $flet = Join-Path $root "backend\venv\Scripts\flet.exe"
 $python = Join-Path $root "backend\venv\Scripts\python.exe"
 
@@ -21,8 +30,9 @@ if (-not (Test-Path -LiteralPath $flet)) {
     throw "No se encontró backend\venv\Scripts\flet.exe. Instala las dependencias de frontend primero."
 }
 if (-not (Test-Path -LiteralPath $icon -PathType Leaf)) {
-    throw "No se encontró frontend\src\assets\icon.ico."
+    throw "No se encontró el icono en $icon."
 }
+$icon = (Resolve-Path -LiteralPath $icon).ProviderPath
 
 & $python -c "import PyInstaller"
 if ($LASTEXITCODE -ne 0) {
@@ -30,7 +40,8 @@ if ($LASTEXITCODE -ne 0) {
 }
 
 $outputDir = Join-Path $root "dist"
-$outputExe = Join-Path $outputDir "Ambar.exe"
+$exeName = "$OutputName.exe"
+$outputExe = Join-Path $outputDir $exeName
 $workDir = Join-Path $root ("build\ambar-pack-" + [guid]::NewGuid().ToString("N"))
 [void] (New-Item -ItemType Directory -Path $workDir)
 
@@ -49,14 +60,14 @@ try {
     $entryPoint = Join-Path $sourceDir "main.py"
     $assets = Join-Path $sourceDir "assets"
     # PyInstaller debe localizar ambar_common desde su código fuente.
-    & $flet pack $entryPoint --name Ambar --product-name Ambar --icon $icon --add-data "${assets}:assets" `
+    & $flet pack $entryPoint --name $OutputName --product-name Ambar --icon $icon --add-data "${assets}:assets" `
         "--pyinstaller-build-args=--paths=$root" --yes
     if ($LASTEXITCODE -ne 0) {
         throw "Falló la compilación de Ambar para Windows."
     }
-    $packedExe = Join-Path $workDir "dist\Ambar.exe"
+    $packedExe = Join-Path (Join-Path $workDir "dist") $exeName
     if (-not (Test-Path -LiteralPath $packedExe -PathType Leaf)) {
-        throw "Flet Pack terminó sin generar Ambar.exe."
+        throw "Flet Pack terminó sin generar $exeName."
     }
     @'
 import sys
@@ -80,7 +91,7 @@ if missing:
     }
     [void] (New-Item -ItemType Directory -Path $outputDir -Force)
     if (Test-Path -LiteralPath $outputExe -PathType Container) {
-        throw "Ya existe una carpeta con el nombre destinado a Ambar.exe."
+        throw "Ya existe una carpeta con el nombre destinado a $exeName."
     }
     Move-Item -LiteralPath $packedExe -Destination $outputExe -Force
     Write-Output $outputExe

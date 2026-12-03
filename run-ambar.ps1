@@ -1,3 +1,5 @@
+﻿param([switch]$Verificar)
+
 $ErrorActionPreference = "Stop"
 $root = Split-Path -Parent $MyInvocation.MyCommand.Path
 Set-Location -LiteralPath $root
@@ -23,13 +25,19 @@ $pythonCommand = $null
 $pythonArguments = @()
 
 if ($pythonLauncher) {
-    foreach ($minor in @(12, 13, 11, 10)) {
-        & $pythonLauncher.Source "-3.$minor" -c "import sys; raise SystemExit(0 if sys.version_info[:2] == (3, $minor) else 1)"
-        if ($LASTEXITCODE -eq 0) {
-            $pythonCommand = $pythonLauncher.Source
-            $pythonArguments = @("-3.$minor")
-            break
+    $savedErrorAction = $ErrorActionPreference
+    try {
+        $ErrorActionPreference = "Continue"
+        foreach ($minor in @(12, 13, 14, 11, 10)) {
+            & $pythonLauncher.Source "-3.$minor" -c "import sys; raise SystemExit(0 if sys.version_info[:2] == (3, $minor) else 1)" 2>$null
+            if ($LASTEXITCODE -eq 0) {
+                $pythonCommand = $pythonLauncher.Source
+                $pythonArguments = @("-3.$minor")
+                break
+            }
         }
+    } finally {
+        $ErrorActionPreference = $savedErrorAction
     }
 }
 
@@ -37,7 +45,7 @@ if (-not $pythonCommand) {
     $plainPython = Get-Command python.exe -ErrorAction SilentlyContinue
     if ($plainPython) {
         $pythonCommand = $plainPython.Source
-        & $pythonCommand -c "import sys; raise SystemExit(0 if (3, 10) <= sys.version_info[:2] < (3, 15) else 1)"
+        & $pythonCommand -c "import sys; raise SystemExit(0 if (3, 10) <= sys.version_info[:2] < (3, 15) else 1)" 2>$null
         if ($LASTEXITCODE -ne 0) {
             $pythonCommand = $null
         }
@@ -71,27 +79,52 @@ if (-not (Test-Path -LiteralPath $venvPython)) {
     }
 }
 
-Write-Host "Instalando o comprobando dependencias..."
-Push-Location (Join-Path $root "backend")
-try {
-    & $venvPython -m pip install -r requirements.txt
-    if ($LASTEXITCODE -ne 0) {
-        throw "Falló la instalación de dependencias del backend."
+if (-not $Verificar) {
+    Write-Host "Instalando o comprobando dependencias..."
+    Push-Location (Join-Path $root "backend")
+    try {
+        & $venvPython -m pip install -r requirements.txt
+        if ($LASTEXITCODE -ne 0) {
+            throw "Falló la instalación de dependencias del backend."
+        }
+    } finally {
+        Pop-Location
     }
-} finally {
-    Pop-Location
-}
-Push-Location (Join-Path $root "frontend")
-try {
-    & $venvPython -m pip install -r requirements.txt
-    if ($LASTEXITCODE -ne 0) {
-        throw "Falló la instalación de dependencias del frontend."
+    Push-Location (Join-Path $root "frontend")
+    try {
+        & $venvPython -m pip install -r requirements.txt
+        if ($LASTEXITCODE -ne 0) {
+            throw "Falló la instalación de dependencias del frontend."
+        }
+    } finally {
+        Pop-Location
     }
-} finally {
-    Pop-Location
 }
 
 $envFile = Join-Path $root "backend\.env"
+
+$env:AMBAR_ENV_FILE = $envFile
+& $venvPython -c "import os, sys; from dotenv import dotenv_values; sys.exit(0 if (dotenv_values(os.environ['AMBAR_ENV_FILE']).get('DB_TIDB') or '').strip().lower() in ('true', '1', 'yes', 'on') else 1)"
+if ($LASTEXITCODE -eq 0) {
+    if (-not $env:SIGE_API_URL) {
+        $env:SIGE_API_URL = "https://ambar-api-y5be.onrender.com"
+    }
+    Write-Host "Iniciando Ambar con la API de Render."
+    $entryPoint = Join-Path $root "frontend\src\main.py"
+    if ($Verificar) {
+        & $venvPython -c "import sys; sys.path.insert(0, sys.argv[1]); import main; from api_client import URL_API; import httpx; response = httpx.get(URL_API.rstrip('/') + '/salud', timeout=90); response.raise_for_status(); assert response.json()['estado'] == 'ok'; print('Cliente y API de Render verificados.')" (Split-Path -Parent $entryPoint)
+    } else {
+        & $venvPython $entryPoint
+    }
+    if ($LASTEXITCODE -ne 0) {
+        throw "Fall? el inicio del cliente. Revisa el mensaje anterior."
+    }
+    exit 0
+}
+if ($Verificar) {
+    throw "Esta comprobaci?n requiere DB_TIDB=true en backend\.env."
+}
+
 $createdEnv = -not (Test-Path -LiteralPath $envFile)
 if ($createdEnv) {
     Write-Host "`nConfiguración de MySQL (el servidor MySQL debe estar instalado y en ejecución)." -ForegroundColor Yellow
